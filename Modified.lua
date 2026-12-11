@@ -1,14 +1,16 @@
-if getgenv().Animator6DLoadedPro then return end
-getgenv().Animator6DLoadedPro = true
 
 local Environment = getgenv()
+
+if Environment.Animator6DShutdown then
+	pcall(Environment.Animator6DShutdown)
+end
+
+Environment.Animator6DLoadedPro = true
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 
 local Player = Players.LocalPlayer
-local Character = Player.Character or Player.CharacterAdded:Wait()
-local Humanoid = Character:WaitForChild("Humanoid")
 
 local Config = Environment.Animator6DConfig
 
@@ -31,13 +33,17 @@ end
 
 local LocalAssetCache = {}
 local FullModel = nil
+local CurrentCharacter = nil
+local CurrentHumanoid = nil
 local CurrentAnimation = nil
 local AntiFlingConnection = nil
-local AnimationStates = setmetatable({}, { __mode = "k" })
+local CharacterDiedConnection = nil
+local CharacterConnections = {}
+local CharacterGeneration = 0
 
-pcall(function()
-	FullModel = game:GetObjects("rbxassetid://107495486817639")[1]
-end)
+local AnimationStates = setmetatable({}, {
+	__mode = "k"
+})
 
 local R6Map = {
 	["Head"] = "Neck",
@@ -47,6 +53,29 @@ local R6Map = {
 	["Right Leg"] = "Right Hip",
 	["Left Leg"] = "Left Hip"
 }
+
+pcall(function()
+	FullModel = game:GetObjects("rbxassetid://107495486817639")[1]
+end)
+
+local function Disconnect(Connection)
+	if Connection then
+		pcall(function()
+			Connection:Disconnect()
+		end)
+	end
+end
+
+local function DisconnectCharacterConnections()
+	for _, Connection in ipairs(CharacterConnections) do
+		Disconnect(Connection)
+	end
+
+	table.clear(CharacterConnections)
+
+	Disconnect(CharacterDiedConnection)
+	CharacterDiedConnection = nil
+end
 
 local function ResolveKeyframeSequence(Source)
 	if typeof(Source) ~= "Instance" then
@@ -115,9 +144,10 @@ local function ConvertToTable(Keyframes)
 
 		for _, Pose in ipairs(Frame:GetDescendants()) do
 			if Pose:IsA("Pose") and Pose.Weight > 0 then
-				local Weight = math.clamp(Pose.Weight, 0, 1)
-
-				Entry.Data[Pose.Name] = CFrame.new():Lerp(Pose.CFrame, Weight)
+				Entry.Data[Pose.Name] = CFrame.new():Lerp(
+					Pose.CFrame,
+					math.clamp(Pose.Weight, 0, 1)
+				)
 			end
 		end
 
@@ -159,24 +189,20 @@ local function DisableDefaultAnimations(Char)
 	end
 
 	if not AnimationStates[Char] then
-		local AnimationScript = Char:FindFirstChild("Animate")
+		local Animate = Char:FindFirstChild("Animate")
 
 		AnimationStates[Char] = {
-			Script = AnimationScript,
-			WasDisabled = AnimationScript and AnimationScript.Disabled
+			Animate = Animate,
+			WasDisabled = Animate and Animate.Disabled
 		}
 	end
 
-	pcall(function()
-		for _, Track in ipairs(CharHumanoid:GetPlayingAnimationTracks()) do
-			Track:Stop(0)
-		end
-	end)
+	local State = AnimationStates[Char]
 
-	local AnimationScript = Char:FindFirstChild("Animate")
-
-	if AnimationScript then
-		AnimationScript.Disabled = true
+	if State.Animate and State.Animate.Parent then
+		pcall(function()
+			State.Animate.Disabled = true
+		end)
 	end
 end
 
@@ -187,9 +213,9 @@ local function RestoreDefaultAnimations(Char)
 		return
 	end
 
-	if State.Script and State.Script.Parent then
+	if State.Animate and State.Animate.Parent then
 		pcall(function()
-			State.Script.Disabled = State.WasDisabled
+			State.Animate.Disabled = State.WasDisabled
 		end)
 	end
 
@@ -211,18 +237,19 @@ function AnimPlayer.New(Rig, Keyframes)
 	Self.Rig = Rig
 	Self.Sequence = Sequence
 	Self.DefaultLooped = SequenceLoop == true
-	Self.Looped = Self.DefaultLooped
+	Self.Looped = true
 
 	Self.Map, Self.Lower = BuildMotorMap(Rig)
 
-	Self.Time = Sequence[1].Time
 	Self.StartTime = Sequence[1].Time
 	Self.EndTime = Sequence[#Sequence].Time
 	Self.Length = math.max(Self.EndTime - Self.StartTime, 0)
 
+	Self.Time = Self.StartTime
 	Self.Speed = 1
 	Self.Playing = false
 	Self.Connection = nil
+
 	Self.SavedC0 = {}
 	Self.PoseMotors = {}
 
@@ -268,7 +295,11 @@ function AnimPlayer.Apply(Self, Time)
 		local Difference = NextFrame.Time - Previous.Time
 
 		if Difference > 0 then
-			Alpha = math.clamp((Time - Previous.Time) / Difference, 0, 1)
+			Alpha = math.clamp(
+				(Time - Previous.Time) / Difference,
+				0,
+				1
+			)
 		end
 	end
 
@@ -303,17 +334,11 @@ function AnimPlayer.Play(Self, Speed, Loop)
 
 	Self.Playing = true
 	Self.Speed = tonumber(Speed) or 1
+	Self.Looped = Loop == nil and true or Loop == true
+	Self.Time = Self.Speed < 0 and Self.EndTime or Self.StartTime
 
-	if Loop == nil then
-		Self.Looped = Self.DefaultLooped
-	else
-		Self.Looped = Loop == true
-	end
-
-	Self.Time = Self.StartTime
-
-	if Self.Length <= 0 then
-		Self:Apply(Self.StartTime)
+	if Self.Length <= 0 or Self.Speed == 0 then
+		Self:Apply(Self.Time)
 		return
 	end
 
@@ -322,20 +347,32 @@ function AnimPlayer.Play(Self, Speed, Loop)
 			return
 		end
 
-		Self.Time += Dt * Self.Speed
+		if Self.Rig ~= CurrentCharacter or not Self.Rig.Parent then
+			Self:Stop(false, false)
+			return
+		end
 
+		local NewTime = Self.Time + Dt * Self.Speed
 		local Ended = false
 
-		if Self.Time > Self.EndTime or Self.Time < Self.StartTime then
+		if Self.Speed >= 0 and NewTime > Self.EndTime then
 			if Self.Looped then
-				Self.Time = Self.StartTime + ((Self.Time - Self.StartTime) % Self.Length)
+				NewTime = Self.StartTime + ((NewTime - Self.StartTime) % Self.Length)
 			else
-				Self.Time = self and Self.Speed < 0 and Self.StartTime or Self.EndTime
+				NewTime = Self.EndTime
+				Ended = true
+			end
+		elseif Self.Speed < 0 and NewTime < Self.StartTime then
+			if Self.Looped then
+				NewTime = Self.EndTime - ((Self.StartTime - NewTime) % Self.Length)
+			else
+				NewTime = Self.StartTime
 				Ended = true
 			end
 		end
 
-		Self:Apply(Self.Time)
+		Self.Time = NewTime
+		Self:Apply(NewTime)
 
 		if Ended then
 			Self:Stop(true, true)
@@ -343,15 +380,13 @@ function AnimPlayer.Play(Self, Speed, Loop)
 	end)
 end
 
-function AnimPlayer.Stop(Self, Restore, RestoreAnimations)
+function AnimPlayer.Stop(Self, RestoreC0, RestoreAnimate)
 	Self.Playing = false
 
-	if Self.Connection then
-		Self.Connection:Disconnect()
-		Self.Connection = nil
-	end
+	Disconnect(Self.Connection)
+	Self.Connection = nil
 
-	if Restore ~= false then
+	if RestoreC0 ~= false then
 		for Motor, OriginalC0 in pairs(Self.SavedC0) do
 			pcall(function()
 				if Motor.Parent then
@@ -359,17 +394,9 @@ function AnimPlayer.Stop(Self, Restore, RestoreAnimations)
 				end
 			end)
 		end
-	else
-		for _, Motor in pairs(Self.PoseMotors) do
-			pcall(function()
-				if Motor.Parent then
-					Motor.Transform = CFrame.new()
-				end
-			end)
-		end
 	end
 
-	if RestoreAnimations ~= false then
+	if RestoreAnimate ~= false then
 		RestoreDefaultAnimations(Self.Rig)
 	end
 
@@ -379,20 +406,27 @@ function AnimPlayer.Stop(Self, Restore, RestoreAnimations)
 	end
 end
 
+local function StopAntiFling()
+	Disconnect(AntiFlingConnection)
+	AntiFlingConnection = nil
+end
+
 local function StartAntiFling(Char)
-	if AntiFlingConnection then
-		AntiFlingConnection:Disconnect()
-		AntiFlingConnection = nil
-	end
+	StopAntiFling()
 
 	AntiFlingConnection = RunService.Heartbeat:Connect(function()
-		if not Config.AntiFling or Character ~= Char then
+		if not Config.AntiFling then
+			return
+		end
+
+		if CurrentCharacter ~= Char or Player.Character ~= Char then
 			return
 		end
 
 		local Root = Char:FindFirstChild("HumanoidRootPart")
+		local CharHumanoid = Char:FindFirstChildOfClass("Humanoid")
 
-		if not Root then
+		if not Root or not CharHumanoid or CharHumanoid.Health <= 0 then
 			return
 		end
 
@@ -408,52 +442,122 @@ local function StartAntiFling(Char)
 			LinearVelocity.Magnitude >= Config.AntiFlingVelocity
 			or AngularVelocity.Magnitude >= Config.AntiFlingAngularVelocity
 
-		if not IsFlinging then
-			return
-		end
-
-		for _, Part in ipairs(Char:GetDescendants()) do
-			if Part:IsA("BasePart") then
-				pcall(function()
-					Part.AssemblyLinearVelocity = Vector3.zero
-					Part.AssemblyAngularVelocity = Vector3.zero
-				end)
-			end
+		if IsFlinging then
+			pcall(function()
+				Root.AssemblyLinearVelocity = Vector3.zero
+				Root.AssemblyAngularVelocity = Vector3.zero
+			end)
 		end
 	end)
 end
 
-local function SetupCharacter(NewCharacter)
+local function BindCharacter(NewCharacter)
+	CharacterGeneration += 1
+
+	local Generation = CharacterGeneration
+
 	if CurrentAnimation then
-		CurrentAnimation:Stop(true, true)
+		CurrentAnimation:Stop(false, true)
 	end
 
-	Character = NewCharacter
-	Humanoid = Character:WaitForChild("Humanoid")
+	StopAntiFling()
+	DisconnectCharacterConnections()
 
-	StartAntiFling(Character)
+	CurrentCharacter = NewCharacter
+	CurrentHumanoid = nil
+
+	task.spawn(function()
+		local NewHumanoid = NewCharacter:WaitForChild("Humanoid", 10)
+
+		if not NewHumanoid then
+			return
+		end
+
+		if Generation ~= CharacterGeneration then
+			return
+		end
+
+		if Player.Character ~= NewCharacter then
+			return
+		end
+
+		CurrentHumanoid = NewHumanoid
+
+		StartAntiFling(NewCharacter)
+
+		CharacterDiedConnection = NewHumanoid.Died:Connect(function()
+			if CurrentCharacter ~= NewCharacter then
+				return
+			end
+
+			if CurrentAnimation then
+				CurrentAnimation:Stop(false, true)
+			end
+
+			StopAntiFling()
+		end)
+
+		table.insert(CharacterConnections, NewCharacter.AncestryChanged:Connect(function(_, Parent)
+			if Parent ~= nil then
+				return
+			end
+
+			if CurrentCharacter ~= NewCharacter then
+				return
+			end
+
+			CharacterGeneration += 1
+
+			if CurrentAnimation then
+				CurrentAnimation:Stop(false, true)
+			end
+
+			StopAntiFling()
+			DisconnectCharacterConnections()
+
+			CurrentCharacter = nil
+			CurrentHumanoid = nil
+		end))
+	end)
 end
 
-Player.CharacterAdded:Connect(SetupCharacter)
+local CharacterAddedConnection = Player.CharacterAdded:Connect(BindCharacter)
 
-Player.CharacterRemoving:Connect(function(RemovedCharacter)
-	if Character ~= RemovedCharacter then
+local CharacterRemovingConnection = Player.CharacterRemoving:Connect(function(RemovedCharacter)
+	if CurrentCharacter ~= RemovedCharacter then
 		return
 	end
 
+	CharacterGeneration += 1
+
 	if CurrentAnimation then
-		CurrentAnimation:Stop(true, true)
+		CurrentAnimation:Stop(false, true)
 	end
 
-	if AntiFlingConnection then
-		AntiFlingConnection:Disconnect()
-		AntiFlingConnection = nil
-	end
+	StopAntiFling()
+	DisconnectCharacterConnections()
+
+	CurrentCharacter = nil
+	CurrentHumanoid = nil
 end)
 
-StartAntiFling(Character)
+if Player.Character then
+	BindCharacter(Player.Character)
+end
 
 Environment.Animator6D = function(IdOrInstance, Speed, Looped)
+	local Char = CurrentCharacter
+
+	if not Char or Char ~= Player.Character then
+		return
+	end
+
+	local CharHumanoid = Char:FindFirstChildOfClass("Humanoid")
+
+	if not CharHumanoid or CharHumanoid.Health <= 0 then
+		return
+	end
+
 	local Keyframes
 
 	if typeof(IdOrInstance) == "Instance" then
@@ -470,7 +574,7 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 		return
 	end
 
-	local Animation = AnimPlayer.New(Character, Keyframes)
+	local Animation = AnimPlayer.New(Char, Keyframes)
 
 	if not Animation then
 		return
@@ -480,7 +584,7 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 		CurrentAnimation:Stop(true, false)
 	end
 
-	DisableDefaultAnimations(Character)
+	DisableDefaultAnimations(Char)
 
 	CurrentAnimation = Animation
 	Environment.currentAnimator6D = Animation
@@ -491,14 +595,6 @@ end
 Environment.Animator6DStop = function()
 	if CurrentAnimation then
 		CurrentAnimation:Stop(true, true)
-		CurrentAnimation = nil
-		Environment.currentAnimator6D = nil
-	elseif Environment.currentAnimator6D then
-		pcall(function()
-			Environment.currentAnimator6D:Stop(true, true)
-		end)
-
-		Environment.currentAnimator6D = nil
 	end
 end
 
@@ -519,10 +615,36 @@ Environment.Animator6DSetAntiFlingLimits = function(LinearVelocity, AngularVeloc
 	end
 end
 
+Environment.Animator6DShutdown = function()
+	CharacterGeneration += 1
+
+	if CurrentAnimation then
+		CurrentAnimation:Stop(true, true)
+	end
+
+	StopAntiFling()
+	DisconnectCharacterConnections()
+
+	Disconnect(CharacterAddedConnection)
+	Disconnect(CharacterRemovingConnection)
+
+	CurrentCharacter = nil
+	CurrentHumanoid = nil
+	CurrentAnimation = nil
+
+	Environment.currentAnimator6D = nil
+	Environment.Animator6DLoadedPro = nil
+	Environment.Animator6D = nil
+	Environment.Animator6DStop = nil
+	Environment.Animator6DAntiFling = nil
+	Environment.Animator6DSetAntiFlingLimits = nil
+	Environment.Animator6DShutdown = nil
+end
+
 pcall(function()
 	game:GetService("StarterGui"):SetCore("SendNotification", {
-		Title = "Animator6D Pro V4.6",
-		Text = "Modified version by diffrent_.,
+		Title = "Animator6D Pro V4.7",
+		Text = "Modified by diffrent_. himself bois",
 		Duration = 5
 	})
 end)
