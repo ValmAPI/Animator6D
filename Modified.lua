@@ -198,6 +198,23 @@ local function DisableDefaultAnimations(Char)
 	end
 
 	local State = AnimationStates[Char]
+	local Animator = CharHumanoid:FindFirstChildOfClass("Animator")
+
+	if Animator then
+		for _, Track in ipairs(Animator:GetPlayingAnimationTracks()) do
+			pcall(function()
+				Track:Stop(0)
+			end)
+		end
+	end
+
+	for _, Object in ipairs(Char:GetDescendants()) do
+		if Object:IsA("Motor6D") then
+			pcall(function()
+				Object.Transform = CFrame.new()
+			end)
+		end
+	end
 
 	if State.Animate and State.Animate.Parent then
 		pcall(function()
@@ -342,7 +359,7 @@ function AnimPlayer.Play(Self, Speed, Loop)
 		return
 	end
 
-	Self.Connection = RunService.Heartbeat:Connect(function(Dt)
+	Self.Connection = RunService.PreSimulation:Connect(function(Dt)
 		if not Self.Playing then
 			return
 		end
@@ -578,14 +595,14 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 		CurrentAnimation:Stop(true, false)
 	end
 
+	DisableDefaultAnimations(Char)
+
 	local Animation = AnimPlayer.New(Char, Keyframes)
 
 	if not Animation then
 		RestoreDefaultAnimations(Char)
 		return
 	end
-
-	DisableDefaultAnimations(Char)
 
 	CurrentAnimation = Animation
 	Environment.currentAnimator6D = Animation
