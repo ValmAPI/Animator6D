@@ -250,11 +250,11 @@ function AnimPlayer.New(Rig, Keyframes)
 	Self.Playing = false
 	Self.Connection = nil
 
-	Self.SavedC0 = {}
+	Self.SavedTransforms = {}
 	Self.PoseMotors = {}
 
 	for _, Motor in pairs(Self.Map) do
-		Self.SavedC0[Motor] = Motor.C0
+		Self.SavedTransforms[Motor] = Motor.Transform
 	end
 
 	for _, Frame in ipairs(Sequence) do
@@ -315,13 +315,13 @@ function AnimPlayer.Apply(Self, Time)
 			To = From
 		end
 
-		local OriginalC0 = Self.SavedC0[Motor]
+		local OriginalTransform = Self.SavedTransforms[Motor]
 
-		if OriginalC0 and Motor.Parent then
+		if OriginalTransform and Motor.Parent then
 			local Transform = From:Lerp(To, Alpha)
 
 			pcall(function()
-				Motor.C0 = OriginalC0 * Transform
+				Motor.Transform = Transform
 			end)
 		end
 	end
@@ -348,7 +348,7 @@ function AnimPlayer.Play(Self, Speed, Loop)
 		end
 
 		if Self.Rig ~= CurrentCharacter or not Self.Rig.Parent then
-			Self:Stop(false, false)
+			Self:Stop(true, false)
 			return
 		end
 
@@ -380,17 +380,17 @@ function AnimPlayer.Play(Self, Speed, Loop)
 	end)
 end
 
-function AnimPlayer.Stop(Self, RestoreC0, RestoreAnimate)
+function AnimPlayer.Stop(Self, RestoreTransforms, RestoreAnimate)
 	Self.Playing = false
 
 	Disconnect(Self.Connection)
 	Self.Connection = nil
 
-	if RestoreC0 ~= false then
-		for Motor, OriginalC0 in pairs(Self.SavedC0) do
+	if RestoreTransforms ~= false then
+		for Motor, OriginalTransform in pairs(Self.SavedTransforms) do
 			pcall(function()
 				if Motor.Parent then
-					Motor.C0 = OriginalC0
+					Motor.Transform = OriginalTransform
 				end
 			end)
 		end
@@ -457,7 +457,7 @@ local function BindCharacter(NewCharacter)
 	local Generation = CharacterGeneration
 
 	if CurrentAnimation then
-		CurrentAnimation:Stop(false, true)
+		CurrentAnimation:Stop(true, true)
 	end
 
 	StopAntiFling()
@@ -491,7 +491,7 @@ local function BindCharacter(NewCharacter)
 			end
 
 			if CurrentAnimation then
-				CurrentAnimation:Stop(false, true)
+				CurrentAnimation:Stop(true, true)
 			end
 
 			StopAntiFling()
@@ -509,7 +509,7 @@ local function BindCharacter(NewCharacter)
 			CharacterGeneration += 1
 
 			if CurrentAnimation then
-				CurrentAnimation:Stop(false, true)
+				CurrentAnimation:Stop(true, true)
 			end
 
 			StopAntiFling()
@@ -531,7 +531,7 @@ local CharacterRemovingConnection = Player.CharacterRemoving:Connect(function(Re
 	CharacterGeneration += 1
 
 	if CurrentAnimation then
-		CurrentAnimation:Stop(false, true)
+		CurrentAnimation:Stop(true, true)
 	end
 
 	StopAntiFling()
@@ -574,14 +574,15 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 		return
 	end
 
+	if CurrentAnimation then
+		CurrentAnimation:Stop(true, false)
+	end
+
 	local Animation = AnimPlayer.New(Char, Keyframes)
 
 	if not Animation then
+		RestoreDefaultAnimations(Char)
 		return
-	end
-
-	if CurrentAnimation then
-		CurrentAnimation:Stop(true, false)
 	end
 
 	DisableDefaultAnimations(Char)
