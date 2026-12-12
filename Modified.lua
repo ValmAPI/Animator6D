@@ -276,10 +276,18 @@ local function DisableDefaultAnimations(Char)
 
 	if not AnimationStates[Char] then
 		local Animate = Char:FindFirstChild("Animate")
+		local MotorTransforms = {}
+
+		for _, Object in ipairs(Char:GetDescendants()) do
+			if Object:IsA("Motor6D") then
+				MotorTransforms[Object] = Object.Transform
+			end
+		end
 
 		AnimationStates[Char] = {
 			Animate = Animate,
-			WasDisabled = Animate and Animate.Disabled
+			WasDisabled = Animate and Animate.Disabled,
+			MotorTransforms = MotorTransforms
 		}
 	end
 
@@ -314,6 +322,14 @@ local function RestoreDefaultAnimations(Char)
 
 	if not State then
 		return
+	end
+
+	for Motor, Transform in pairs(State.MotorTransforms or {}) do
+		if Motor and Motor.Parent then
+			pcall(function()
+				Motor.Transform = Transform
+			end)
+		end
 	end
 
 	if State.Animate and State.Animate.Parent then
@@ -356,13 +372,11 @@ function AnimPlayer.New(Rig, Keyframes)
 	Self.Playing = false
 	Self.Connection = nil
 
-	Self.SavedC0 = {}
 	Self.SavedTransforms = {}
 	Self.PoseMotors = {}
 	local PoseStats = {}
 
 	for _, Motor in pairs(Self.Map) do
-		Self.SavedC0[Motor] = Motor.C0
 		Self.SavedTransforms[Motor] = Motor.Transform
 	end
 
@@ -484,13 +498,9 @@ function AnimPlayer.Apply(Self, Time)
 		end
 
 		if Transform and Motor.Parent then
-			local OriginalC0 = Self.SavedC0[Motor]
-
-			if OriginalC0 then
-				pcall(function()
-					Motor.C0 = OriginalC0 * Transform
-				end)
-			end
+			pcall(function()
+				Motor.Transform = Transform
+			end)
 		end
 	end
 end
@@ -570,14 +580,6 @@ function AnimPlayer.Stop(Self, RestoreTransforms, RestoreAnimate)
 	Self.Connection = nil
 
 	if RestoreTransforms ~= false then
-		for Motor, OriginalC0 in pairs(Self.SavedC0) do
-			pcall(function()
-				if Motor.Parent then
-					Motor.C0 = OriginalC0
-				end
-			end)
-		end
-
 		for Motor, OriginalTransform in pairs(Self.SavedTransforms) do
 			pcall(function()
 				if Motor.Parent then
