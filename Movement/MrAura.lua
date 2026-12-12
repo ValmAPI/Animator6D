@@ -387,7 +387,15 @@ return function()
             Palm = not not Value
         end
         if Palm and Joints.RightShoulder then
-            CancelMotorTween(Joints.RightShoulder)
+            for Index = #ActiveAnimationTweens, 1, -1 do
+                local Entry = ActiveAnimationTweens[Index]
+                if Entry.Motor == Joints.RightShoulder then
+                    pcall(function()
+                        Entry.Tween:Cancel()
+                    end)
+                    table.remove(ActiveAnimationTweens, Index)
+                end
+            end
         end
     end
 
@@ -438,18 +446,6 @@ return function()
         end
         table.clear(ActiveAnimationTweens)
         CurrentTrack = nil
-    end
-
-    local function CancelMotorTween(Motor)
-        for Index = #ActiveAnimationTweens, 1, -1 do
-            local Entry = ActiveAnimationTweens[Index]
-            if Entry.Motor == Motor then
-                pcall(function()
-                    Entry.Tween:Cancel()
-                end)
-                table.remove(ActiveAnimationTweens, Index)
-            end
-        end
     end
 
     local function PlayAnimationTrack(Name)
