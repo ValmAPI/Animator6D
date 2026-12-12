@@ -17,6 +17,7 @@ return function()
     local Palm = false
     local Surge = false
     local Phase = 0
+    local GaitPhase = 0
     local Alive = false
     local PulseIndex = 0
     local CurrentTrack = nil
@@ -602,6 +603,7 @@ return function()
         Palm = false
         Surge = false
         Phase = 0
+        GaitPhase = 0
         Alive = true
         SetSurge(false)
         SetAnimationTrack("Idle")
@@ -649,8 +651,12 @@ return function()
         local Rate = Moving and math.clamp(Speed / 5.2, 1.1, 2.9) or 0.85
         Phase += DeltaTime * Rate * (Surge and 10 or 7.4)
 
+        local GaitRate = Moving and math.clamp(Speed * 0.78, 4.5, 13) or 1.25
+        GaitPhase += DeltaTime * GaitRate
+
         local Wave = math.sin(Phase)
         local Wave2 = math.sin(Phase * 2)
+        local GaitWave = math.sin(GaitPhase)
         local Breath = math.sin(Phase * 0.48)
         local Lean = Moving and math.clamp(-FlatVelocity:Dot(Root.CFrame.RightVector) * 0.32, -9, 9) or 0
         local AirPitch = InAir and math.clamp(-Velocity.Y * 0.1, -12, 12) or 0
@@ -658,12 +664,19 @@ return function()
         local Poses = ApplyAnimationTrack(DeltaTime)
 
         if Poses then
-            local Bounce = Moving and math.abs(Wave2) * (Running and 0.025 or 0.015) or Breath * 0.006
+            local Bounce = Moving and math.abs(math.sin(GaitPhase * 2)) * (Running and 0.035 or 0.022) or Breath * 0.008
+            local LegAmplitude = Running and 42 or 30
+            local LegAngle = Moving and GaitWave * LegAmplitude or (InAir and 17 or math.sin(GaitPhase * 0.55) * 1.5)
+            local LegLift = Moving and math.max(0, GaitWave) * 0.035 or (InAir and 0.045 or 0)
+            local HipLean = math.rad(-Lean * 0.08)
+
             Poses.Root = Poses.Root * CFrame.new(0, Bounce, 0)
                 * CFrame.Angles(math.rad(AirPitch * 0.16 + Breath * 0.55), 0, math.rad(Lean * 0.055))
             Poses.Neck = Poses.Neck * CFrame.Angles(math.rad(-AirPitch * 0.06 + Breath * 0.32), 0, math.rad(-Lean * 0.035))
-            Poses.RightHip = Poses.RightHip * CFrame.Angles(math.rad(Wave * (Moving and (Running and 1.8 or 1.2) or 0.18)), 0, 0)
-            Poses.LeftHip = Poses.LeftHip * CFrame.Angles(math.rad(-Wave * (Moving and (Running and 1.8 or 1.2) or 0.18)), 0, 0)
+            Poses.RightHip = CFrame.new(0, LegLift, 0)
+                * CFrame.Angles(math.rad(LegAngle + (InAir and 12 or 0)), 0, HipLean)
+            Poses.LeftHip = CFrame.new(0, InAir and 0.045 or math.max(0, -GaitWave) * (Moving and 0.035 or 0))
+                * CFrame.Angles(math.rad(-LegAngle + (InAir and 12 or 0)), 0, HipLean)
 
             if Palm then
                 Poses.RightShoulder = nil
@@ -706,6 +719,7 @@ return function()
         CurrentTrack = nil
         TrackTime = 0
         TransitionTime = 0
+        GaitPhase = 0
         table.clear(TransitionFrom)
         ContextActions:UnbindAction("Animator6D_MrAuraPulse")
         ContextActions:UnbindAction("Animator6D_MrAuraSurge")
