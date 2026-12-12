@@ -584,11 +584,7 @@ local function BindCharacter(NewCharacter)
 			return
 		end
 
-		if Generation ~= CharacterGeneration then
-			return
-		end
-
-		if Player.Character ~= NewCharacter then
+		if Generation ~= CharacterGeneration or CurrentCharacter ~= NewCharacter then
 			return
 		end
 
