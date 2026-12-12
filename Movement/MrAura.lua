@@ -24,7 +24,6 @@ return function()
     local TransitionTime = 0
     local TransitionDuration = 0.18
     local TransitionFrom = {}
-    local AnimationFPS = 60
     local AnimationTracks = {
         Idle = {
             {1.2666666507720947, CFrame.new(-0.146560818, -0.255439281, -0.00467646122, 0.986712575, -0.160946086, -0.02224393, 0.162376851, 0.981605768, 0.100417592, 0.00567293493, -0.102695316, 0.994696677), CFrame.new(-0.0100707039, -0.332130641, -0.00667506456, 0.95108825, 0.296673328, 0.0861171782, -0.299218565, 0.954014182, 0.0180304572, -0.0768078715, -0.042916622, 0.996121824)},
@@ -286,7 +285,7 @@ return function()
     for Name, Track in pairs(AnimationTracks) do
         local TotalWeight = 0
         for _, Frame in ipairs(Track) do
-            TotalWeight += math.max(Frame[1], 0.0001)
+            TotalWeight += math.max(Frame[1], 1 / 60)
         end
         TrackWeights[Name] = TotalWeight
     end
@@ -459,23 +458,23 @@ return function()
         end
 
         local TrackLength = #Track
-        local TrackDuration = TrackLength / AnimationFPS
+        local TrackDuration = TrackWeights[CurrentTrack]
         TrackTime = (TrackTime + DeltaTime * PlaybackRate) % TrackDuration
 
-        local WeightPosition = (TrackTime / TrackDuration) * TrackWeights[CurrentTrack]
+        local TimePosition = TrackTime
         local FrameIndex = 1
         while FrameIndex < TrackLength do
-            local FrameWeight = math.max(Track[FrameIndex][1], 0.0001)
-            if WeightPosition < FrameWeight then
+            local FrameDuration = math.max(Track[FrameIndex][1], 1 / 60)
+            if TimePosition < FrameDuration then
                 break
             end
-            WeightPosition -= FrameWeight
+            TimePosition -= FrameDuration
             FrameIndex += 1
         end
 
         local NextFrameIndex = FrameIndex % TrackLength + 1
-        local FrameWeight = math.max(Track[FrameIndex][1], 0.0001)
-        local Alpha = math.clamp(WeightPosition / FrameWeight, 0, 1)
+        local FrameDuration = math.max(Track[FrameIndex][1], 1 / 60)
+        local Alpha = math.clamp(TimePosition / FrameDuration, 0, 1)
         local CurrentFrame = Track[FrameIndex]
         local NextFrame = Track[NextFrameIndex]
         local RightPose = CurrentFrame[2]:Lerp(NextFrame[2], Alpha)
