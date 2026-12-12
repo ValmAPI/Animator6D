@@ -435,6 +435,138 @@ function AnimPlayer.Stop(Self, RestoreTransforms, RestoreAnimate)
 	end
 end
 
+local NativeAnimationPlayer = {}
+NativeAnimationPlayer.__index = NativeAnimationPlayer
+
+function NativeAnimationPlayer.New(Rig, Animator, AnimationObject)
+	local Success, Track = pcall(function()
+		return Animator:LoadAnimation(AnimationObject)
+	end)
+
+	if not Success or not Track then
+		pcall(function()
+			AnimationObject:Destroy()
+		end)
+		return nil
+	end
+
+	local Self = setmetatable({}, NativeAnimationPlayer)
+
+	Self.Rig = Rig
+	Self.Track = Track
+	Self.AnimationObject = AnimationObject
+	Self.Playing = false
+	Self.StoppedConnection = nil
+
+	Self.StoppedConnection = Track.Stopped:Connect(function()
+		Self.Playing = false
+
+		Disconnect(Self.StoppedConnection)
+		Self.StoppedConnection = nil
+
+		pcall(function()
+			Track:Destroy()
+		end)
+
+		pcall(function()
+			AnimationObject:Destroy()
+		end)
+
+		if CurrentAnimation == Self then
+			CurrentAnimation = nil
+			Environment.currentAnimator6D = nil
+			RestoreDefaultAnimations(Self.Rig)
+		end
+	end)
+
+	return Self
+end
+
+function NativeAnimationPlayer.Play(Self, Speed, Loop)
+	if not Self.Track then
+		return false
+	end
+
+	local Success = pcall(function()
+		Self.Track.Looped = Loop == nil and true or Loop == true
+		Self.Track.Priority = Enum.AnimationPriority.Action4
+		Self.Track:Play(0, 1, tonumber(Speed) or 1)
+	end)
+
+	if not Success then
+		Self:Stop()
+		return false
+	end
+
+	Self.Playing = true
+	return true
+end
+
+function NativeAnimationPlayer.Stop(Self)
+	Self.Playing = false
+
+	Disconnect(Self.StoppedConnection)
+	Self.StoppedConnection = nil
+
+	if Self.Track then
+		pcall(function()
+			Self.Track:Stop(0)
+		end)
+
+		pcall(function()
+			Self.Track:Destroy()
+		end)
+
+		Self.Track = nil
+	end
+
+	if Self.AnimationObject then
+		pcall(function()
+			Self.AnimationObject:Destroy()
+		end)
+
+		Self.AnimationObject = nil
+	end
+
+	if CurrentAnimation == Self then
+		CurrentAnimation = nil
+		Environment.currentAnimator6D = nil
+	end
+end
+
+local function GetNativeAnimationId(Source)
+	local Value
+
+	if typeof(Source) == "Instance" then
+		if not Source:IsA("Animation") then
+			return nil
+		end
+
+		Value = Source.AnimationId
+	else
+		Value = Source
+	end
+
+	local Text = tostring(Value or "")
+
+	return Text:match("rbxassetid://(%d+)")
+		or Text:match("[?&]id=(%d+)")
+		or Text:match("^%s*(%d+)%s*$")
+end
+
+local function CreateNativeAnimation(Rig, Animator, Source)
+	local AnimationId = GetNativeAnimationId(Source)
+
+	if not AnimationId then
+		return nil
+	end
+
+	local AnimationObject = Instance.new("Animation")
+	AnimationObject.AnimationId = "rbxassetid://" .. AnimationId
+
+	return NativeAnimationPlayer.New(Rig, Animator, AnimationObject)
+end
+
 local function StopAntiFling()
 	Disconnect(AntiFlingConnection)
 	AntiFlingConnection = nil
@@ -629,6 +761,35 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 		return
 	end
 
+	local NativeAnimator = CharHumanoid:FindFirstChildOfClass("Animator")
+	local NativeAnimation
+
+	if NativeAnimator and NativeAnimator.Parent == CharHumanoid then
+		NativeAnimation = CreateNativeAnimation(Char, NativeAnimator, IdOrInstance)
+	end
+
+	if NativeAnimation then
+		if CurrentAnimation then
+			CurrentAnimation:Stop(true, false)
+		end
+
+		DisableDefaultAnimations(Char)
+
+		CurrentAnimation = NativeAnimation
+		Environment.currentAnimator6D = NativeAnimation
+
+		if NativeAnimation:Play(Speed or 1, Looped) then
+			return
+		end
+
+		if CurrentAnimation == NativeAnimation then
+			CurrentAnimation = nil
+			Environment.currentAnimator6D = nil
+		end
+
+		RestoreDefaultAnimations(Char)
+	end
+
 	local Keyframes
 
 	if typeof(IdOrInstance) == "Instance" then
@@ -663,7 +824,6 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 
 	Animation:Play(Speed or 1, Looped)
 end
-
 Environment.Animator6DStop = function()
 	if CurrentAnimation then
 		CurrentAnimation:Stop(true, true)
