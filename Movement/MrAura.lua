@@ -22,7 +22,7 @@ return function()
     local CurrentTrack = nil
     local TrackTime = 0
     local TransitionTime = 0
-    local TransitionDuration = 0.18
+    local TransitionDuration = 0.1
     local TransitionFrom = {}
     local AnimationTracks = {
         Idle = {
@@ -459,23 +459,16 @@ return function()
         TransitionFrom.LeftShoulder = Joints.LeftShoulder and Joints.LeftShoulder.Transform or CFrame.new()
     end
 
-    local function ApplyAnimationTrack(DeltaTime, Speed)
+    local function ApplyAnimationTrack(DeltaTime)
         local Track = AnimationTracks[CurrentTrack]
         if not Track or #Track < 2 then
             return
         end
 
-        local PlaybackRate = 1
-        if CurrentTrack == "Walk" then
-            PlaybackRate = math.clamp(Speed / 8, 0.7, 1.5)
-        elseif CurrentTrack == "Run" then
-            PlaybackRate = math.clamp(Speed / 16, 0.8, 1.25)
-        end
-
         local TrackStart = Track[1][1]
         local TrackDuration = TrackDurations[CurrentTrack]
         local TrackLength = TrackDuration - TrackStart
-        TrackTime = TrackStart + ((TrackTime - TrackStart + DeltaTime * PlaybackRate) % TrackLength)
+        TrackTime = TrackStart + ((TrackTime - TrackStart + DeltaTime) % TrackLength)
 
         local FrameIndex = 1
         while FrameIndex < #Track and TrackTime >= Track[FrameIndex + 1][1] do
@@ -597,7 +590,7 @@ return function()
             return
         end
 
-        DeltaTime = math.clamp(DeltaTime, 0, 0.05)
+        DeltaTime = math.max(DeltaTime, 0)
         local Velocity = Root.AssemblyLinearVelocity
         local FlatVelocity = Vector3.new(Velocity.X, 0, Velocity.Z)
         local Speed = FlatVelocity.Magnitude
@@ -606,7 +599,7 @@ return function()
         local Running = Speed > 14 and not InAir
         local TrackName = Running and "Run" or (Moving and "Walk" or "Idle")
         SetAnimationTrack(TrackName)
-        ApplyAnimationTrack(DeltaTime, Speed)
+        ApplyAnimationTrack(DeltaTime)
 
         local Rate = Moving and math.clamp(Speed / 5.2, 1.1, 2.9) or 0.85
         Phase += DeltaTime * Rate * (Surge and 10 or 7.4)
