@@ -61,16 +61,44 @@ local AnimationStates = setmetatable({}, {
 local R6Map = {
 	head = "neck",
 	torso = "rootjoint",
-	rightarm = "rightshoulder",
-	leftarm = "leftshoulder",
-	rightleg = "righthip",
-	leftleg = "lefthip",
+	humanoidrootpart = "rootjoint",
+	root = "rootjoint",
 	lowertorso = "rootjoint",
+	uppertorso = "rootjoint",
+	rightarm = "rightshoulder",
 	rightupperarm = "rightshoulder",
+	rightlowerarm = "rightshoulder",
+	righthand = "rightshoulder",
+	leftarm = "leftshoulder",
 	leftupperarm = "leftshoulder",
+	leftlowerarm = "leftshoulder",
+	lefthand = "leftshoulder",
+	rightleg = "righthip",
 	rightupperleg = "righthip",
+	rightlowerleg = "righthip",
+	rightfoot = "righthip",
+	leftleg = "lefthip",
 	leftupperleg = "lefthip",
-	root = "rootjoint"
+	leftlowerleg = "lefthip",
+	leftfoot = "lefthip"
+}
+
+local R6PosePriority = {
+	lowertorso = 3,
+	uppertorso = 2,
+	rightupperarm = 3,
+	leftupperarm = 3,
+	rightlowerarm = 2,
+	leftlowerarm = 2,
+	righthand = 1,
+	lefthand = 1,
+	rightupperleg = 3,
+	leftupperleg = 3,
+	rightlowerleg = 2,
+	leftlowerleg = 2,
+	rightfoot = 1,
+	leftfoot = 1,
+	humanoidrootpart = 1
 }
 
 local function NormalizePoseName(Name)
@@ -308,7 +336,7 @@ function AnimPlayer.New(Rig, Keyframes)
 
 	Self.Rig = Rig
 	Self.Sequence = Sequence
-	Self.DefaultLooped = SequenceLoop == true
+	Self.DefaultLooped = true
 	Self.Looped = Self.DefaultLooped
 	Self.Map, Self.Lower = BuildMotorMap(Rig)
 
@@ -349,6 +377,7 @@ function AnimPlayer.New(Rig, Keyframes)
 					local PartName = Motor.Part1 and NormalizePoseName(Motor.Part1.Name) or ""
 					local Priority = JointName == MotorName and 3
 						or JointName == PartName and 2
+						or R6PosePriority[JointName]
 						or 1
 
 					Stats = {
