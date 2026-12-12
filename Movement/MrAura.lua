@@ -439,12 +439,12 @@ return function()
 
     local function StopAnimationTrack()
         PlaybackGeneration += 1
-        for _, Entry in ipairs(ActiveAnimationTweens) do
+        for Index = #ActiveAnimationTweens, 1, -1 do
+            local Entry = table.remove(ActiveAnimationTweens, Index)
             pcall(function()
                 Entry.Tween:Cancel()
             end)
         end
-        table.clear(ActiveAnimationTweens)
         CurrentTrack = nil
     end
 
@@ -467,7 +467,6 @@ return function()
                     if not Alive or Generation ~= PlaybackGeneration then
                         return
                     end
-                    table.clear(ActiveAnimationTweens)
                     local Targets = {
                         {Motor = Joints.RightShoulder, Transform = Frame[2]},
                         {Motor = Joints.LeftShoulder, Transform = Frame[3]}
@@ -478,7 +477,16 @@ return function()
                             local Tween = TweenService:Create(Motor, TweenInfo.new(Duration, Enum.EasingStyle.Linear), {
                                 Transform = Target.Transform
                             })
-                            table.insert(ActiveAnimationTweens, {Tween = Tween, Motor = Motor})
+                            local Entry = {Tween = Tween, Motor = Motor}
+                            table.insert(ActiveAnimationTweens, Entry)
+                            Tween.Completed:Connect(function()
+                                for Index = #ActiveAnimationTweens, 1, -1 do
+                                    if ActiveAnimationTweens[Index] == Entry then
+                                        table.remove(ActiveAnimationTweens, Index)
+                                        break
+                                    end
+                                end
+                            end)
                             Tween:Play()
                         end
                     end
