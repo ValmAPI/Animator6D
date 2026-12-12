@@ -55,7 +55,6 @@ return function()
         })
         Emitter.Parent = Attach
         table.insert(Emitters, Emitter)
-        table.insert(Rings, Attach)
         return Emitter
     end
 
