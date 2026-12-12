@@ -281,6 +281,11 @@ return function()
             {0.590833306312561, CFrame.new(-0.298865587, -0.307526588, 0.0392676592, 0.648477495, -0.759374738, -0.0531676151, 0.760317445, 0.642689228, 0.0941700786, -0.0373401269, -0.101491496, 0.994135499), CFrame.new(0.184594765, -0.296443045, 0.00117087364, 0.545851171, 0.82911694, -0.120879009, -0.829308152, 0.555199564, 0.0632577315, 0.119559988, 0.0657165423, 0.990649641)}
         }
     }
+    Module.Name = "Mr Aura"
+    Module.InternalName = "MR_AURA"
+    Module.Description = "Golden aura with custom idle, walk and run CFrame animations. Q: Aura Pulse, E: Aura Surge, R: Palm Pose."
+    Module.Assets = {}
+
     local TrackWeights = {}
     for Name, Track in pairs(AnimationTracks) do
         local TotalWeight = 0
