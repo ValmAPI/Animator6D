@@ -141,7 +141,14 @@ local function ResolveKeyframeSequence(Source)
 end
 
 local function LoadLocalAsset(Id)
-	Id = tostring(Id):gsub("^rbxassetid://", "")
+	Id = tostring(Id)
+		:match("rbxassetid://(%d+)")
+		or tostring(Id):match("[?&]id=(%d+)")
+		or tostring(Id):match("^%s*(%d+)%s*$")
+
+	if not Id then
+		return nil
+	end
 
 	if not Id:match("^%d+$") then
 		return nil
@@ -349,11 +356,13 @@ function AnimPlayer.New(Rig, Keyframes)
 	Self.Playing = false
 	Self.Connection = nil
 
+	Self.SavedC0 = {}
 	Self.SavedTransforms = {}
 	Self.PoseMotors = {}
 	local PoseStats = {}
 
 	for _, Motor in pairs(Self.Map) do
+		Self.SavedC0[Motor] = Motor.C0
 		Self.SavedTransforms[Motor] = Motor.Transform
 	end
 
@@ -475,9 +484,13 @@ function AnimPlayer.Apply(Self, Time)
 		end
 
 		if Transform and Motor.Parent then
-			pcall(function()
-				Motor.Transform = Transform
-			end)
+			local OriginalC0 = Self.SavedC0[Motor]
+
+			if OriginalC0 then
+				pcall(function()
+					Motor.C0 = OriginalC0 * Transform
+				end)
+			end
 		end
 	end
 end
@@ -557,6 +570,14 @@ function AnimPlayer.Stop(Self, RestoreTransforms, RestoreAnimate)
 	Self.Connection = nil
 
 	if RestoreTransforms ~= false then
+		for Motor, OriginalC0 in pairs(Self.SavedC0) do
+			pcall(function()
+				if Motor.Parent then
+					Motor.C0 = OriginalC0
+				end
+			end)
+		end
+
 		for Motor, OriginalTransform in pairs(Self.SavedTransforms) do
 			pcall(function()
 				if Motor.Parent then
@@ -576,158 +597,6 @@ function AnimPlayer.Stop(Self, RestoreTransforms, RestoreAnimate)
 	end
 end
 
-local NativeAnimationPlayer = {}
-NativeAnimationPlayer.__index = NativeAnimationPlayer
-
-function NativeAnimationPlayer.New(Rig, Animator, AnimationObject)
-	local Success, Track = pcall(function()
-		return Animator:LoadAnimation(AnimationObject)
-	end)
-
-	if not Success then
-		local LoadError = tostring(Track)
-		pcall(function()
-			AnimationObject:Destroy()
-		end)
-		return nil, LoadError
-	end
-
-	if not Track then
-		pcall(function()
-			AnimationObject:Destroy()
-		end)
-		return nil, "Animator did not return an AnimationTrack"
-	end
-
-	local Self = setmetatable({}, NativeAnimationPlayer)
-
-	Self.Rig = Rig
-	Self.Track = Track
-	Self.AnimationObject = AnimationObject
-	Self.Playing = false
-	Self.StoppedConnection = nil
-
-	Self.StoppedConnection = Track.Stopped:Connect(function()
-		Self.Playing = false
-
-		Disconnect(Self.StoppedConnection)
-		Self.StoppedConnection = nil
-
-		pcall(function()
-			Track:Destroy()
-		end)
-
-		pcall(function()
-			AnimationObject:Destroy()
-		end)
-
-		Self.Track = nil
-		Self.AnimationObject = nil
-
-		if CurrentAnimation == Self then
-			CurrentAnimation = nil
-			Environment.currentAnimator6D = nil
-			RestoreDefaultAnimations(Self.Rig)
-		end
-	end)
-
-	return Self
-end
-
-function NativeAnimationPlayer.Play(Self, Speed, Loop)
-	if not Self.Track then
-		return false, "AnimationTrack is unavailable"
-	end
-
-	local PlaySpeed = tonumber(Speed) or 1
-
-	if PlaySpeed ~= PlaySpeed or PlaySpeed == math.huge or PlaySpeed == -math.huge then
-		PlaySpeed = 1
-	end
-
-	local Success, PlayError = pcall(function()
-		Self.Track.Looped = Loop == nil and true or Loop == true
-		Self.Track.Priority = Enum.AnimationPriority.Action4
-		Self.Track:Play(0, 1, PlaySpeed)
-	end)
-
-	if not Success then
-		Self:Stop(false, false)
-		return false, tostring(PlayError)
-	end
-
-	Self.Playing = true
-	return true
-end
-
-function NativeAnimationPlayer.Stop(Self, RestoreTransforms, RestoreAnimate)
-	Self.Playing = false
-
-	Disconnect(Self.StoppedConnection)
-	Self.StoppedConnection = nil
-
-	if Self.Track then
-		pcall(function()
-			Self.Track:Stop(0)
-		end)
-
-		pcall(function()
-			Self.Track:Destroy()
-		end)
-
-		Self.Track = nil
-	end
-
-	if Self.AnimationObject then
-		pcall(function()
-			Self.AnimationObject:Destroy()
-		end)
-
-		Self.AnimationObject = nil
-	end
-
-	if CurrentAnimation == Self then
-		CurrentAnimation = nil
-		Environment.currentAnimator6D = nil
-	end
-
-	if RestoreAnimate ~= false then
-		RestoreDefaultAnimations(Self.Rig)
-	end
-end
-
-local function GetNativeAnimationId(Source)
-	local Value
-
-	if typeof(Source) == "Instance" then
-		if not Source:IsA("Animation") then
-			return nil
-		end
-
-		Value = Source.AnimationId
-	else
-		Value = Source
-	end
-
-	local Text = tostring(Value or "")
-
-	return Text:match("rbxassetid://(%d+)")
-		or Text:match("[?&]id=(%d+)")
-		or Text:match("^%s*(%d+)%s*$")
-end
-
-local function CreateNativeAnimation(Rig, Animator, Source)
-	local AnimationId = GetNativeAnimationId(Source)
-
-	if not AnimationId then
-		return nil
-	end
-
-	local AnimationObject = Instance.new("Animation")
-	AnimationObject.AnimationId = "rbxassetid://" .. AnimationId
-
-	return NativeAnimationPlayer.New(Rig, Animator, AnimationObject)
-end
 
 local function StopAntiFling()
 	Disconnect(AntiFlingConnection)
@@ -923,48 +792,19 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 		return false, "Character Humanoid is unavailable"
 	end
 
-	local NativeAnimator = CharHumanoid:FindFirstChildOfClass("Animator")
-	local NativeAnimation
-	local NativeError = nil
-
-	if NativeAnimator and NativeAnimator.Parent == CharHumanoid then
-		local AnimationId = GetNativeAnimationId(IdOrInstance)
-
-		if AnimationId then
-			local AnimationObject = Instance.new("Animation")
-			AnimationObject.AnimationId = "rbxassetid://" .. AnimationId
-			NativeAnimation, NativeError = NativeAnimationPlayer.New(Char, NativeAnimator, AnimationObject)
-		end
-	end
-
-	if NativeAnimation then
-		if CurrentAnimation then
-			CurrentAnimation:Stop(true, false)
-		end
-
-		DisableDefaultAnimations(Char)
-
-		CurrentAnimation = NativeAnimation
-		Environment.currentAnimator6D = NativeAnimation
-
-		local Started, StartError = NativeAnimation:Play(Speed or 1, Looped)
-
-		if Started then
-			return true, NativeAnimation
-		end
-
-		NativeAnimation:Stop(false, false)
-		RestoreDefaultAnimations(Char)
-		NativeError = StartError
-	end
-
 	local Keyframes = nil
-	local LoadError = nil
+	local Asset = nil
 
 	if typeof(IdOrInstance) == "Instance" then
 		Keyframes = ResolveKeyframeSequence(IdOrInstance)
+
+		if not Keyframes and IdOrInstance:IsA("Animation") then
+			local AnimationId = IdOrInstance.AnimationId
+			Asset = LoadLocalAsset(AnimationId)
+			Keyframes = ResolveKeyframeSequence(Asset)
+		end
 	else
-		local Asset = LoadLocalAsset(IdOrInstance)
+		Asset = LoadLocalAsset(IdOrInstance)
 
 		if Asset then
 			Keyframes = ResolveKeyframeSequence(Asset)
@@ -972,7 +812,7 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 	end
 
 	if not Keyframes then
-		return false, NativeError or LoadError or "Could not find a KeyframeSequence for this animation"
+		return false, "No KeyframeSequence could be loaded for this animation"
 	end
 
 	if CurrentAnimation then
@@ -985,7 +825,7 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 
 	if not Animation then
 		RestoreDefaultAnimations(Char)
-		return false, AnimationError or "Animation contains no compatible poses"
+		return false, AnimationError or "Animation contains no compatible Motor6D poses"
 	end
 
 	CurrentAnimation = Animation
@@ -995,7 +835,7 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 
 	if not Started then
 		Animation:Stop(true, true)
-		return false, StartError or "Animation playback could not start"
+		return false, StartError or "Motor6D animation playback could not start"
 	end
 
 	return true, Animation
