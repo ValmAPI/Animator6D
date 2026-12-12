@@ -31,12 +31,23 @@ if type(Config.AntiFlingAngularVelocity) ~= "number" or Config.AntiFlingAngularV
 	Config.AntiFlingAngularVelocity = 100
 end
 
+if type(Config.AntiVoid) ~= "boolean" then
+	Config.AntiVoid = true
+end
+
+if type(Config.AntiVoidMargin) ~= "number" or Config.AntiVoidMargin < 0 then
+	Config.AntiVoidMargin = 35
+end
+
 local LocalAssetCache = {}
 local FullModel = nil
 local CurrentCharacter = nil
 local CurrentHumanoid = nil
 local CurrentAnimation = nil
 local AntiFlingConnection = nil
+local AntiVoidConnection = nil
+local LastSafeCFrame = nil
+local LastSafeCharacter = nil
 local CharacterDiedConnection = nil
 local CharacterConnections = {}
 local CharacterGeneration = 0
@@ -468,7 +479,90 @@ local function StartAntiFling(Char)
 	end)
 end
 
+local function StopAntiVoid()
+	Disconnect(AntiVoidConnection)
+	AntiVoidConnection = nil
+	LastSafeCFrame = nil
+	LastSafeCharacter = nil
+end
+
+local function StartAntiVoid(Char, CharHumanoid)
+	StopAntiVoid()
+
+	local Root = Char:FindFirstChild("HumanoidRootPart") or Char:WaitForChild("HumanoidRootPart", 10)
+
+	if not Root then
+		return
+	end
+
+	LastSafeCharacter = Char
+	LastSafeCFrame = Root.CFrame
+
+	AntiVoidConnection = RunService.Heartbeat:Connect(function()
+		if not Config.AntiVoid then
+			return
+		end
+
+		if CurrentCharacter ~= Char or Player.Character ~= Char then
+			return
+		end
+
+		if not Root.Parent or not CharHumanoid.Parent or CharHumanoid.Health <= 0 then
+			return
+		end
+
+		local VoidHeight = workspace.FallenPartsDestroyHeight
+		local RescueHeight = VoidHeight + Config.AntiVoidMargin
+
+		if Root.Position.Y <= RescueHeight then
+			if LastSafeCharacter == Char and LastSafeCFrame then
+				local Success = pcall(function()
+					Root.CFrame = LastSafeCFrame + Vector3.new(0, 4, 0)
+					Root.AssemblyLinearVelocity = Vector3.zero
+					Root.AssemblyAngularVelocity = Vector3.zero
+					CharHumanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+				end)
+
+				if Success then
+					LastSafeCFrame = Root.CFrame
+				end
+			end
+
+			return
+		end
+
+		if CharHumanoid.FloorMaterial ~= Enum.Material.Air then
+			LastSafeCFrame = Root.CFrame
+			LastSafeCharacter = Char
+		end
+	end)
+end
+
+local function ClearCharacter(Char)
+	if CurrentCharacter ~= Char then
+		return
+	end
+
+	CharacterGeneration += 1
+
+	if CurrentAnimation then
+		CurrentAnimation:Stop(true, true)
+	end
+
+	RestoreDefaultAnimations(Char)
+	StopAntiFling()
+	StopAntiVoid()
+	DisconnectCharacterConnections()
+
+	CurrentCharacter = nil
+	CurrentHumanoid = nil
+end
+
 local function BindCharacter(NewCharacter)
+	if CurrentCharacter and CurrentCharacter ~= NewCharacter then
+		ClearCharacter(CurrentCharacter)
+	end
+
 	CharacterGeneration += 1
 
 	local Generation = CharacterGeneration
@@ -501,39 +595,16 @@ local function BindCharacter(NewCharacter)
 		CurrentHumanoid = NewHumanoid
 
 		StartAntiFling(NewCharacter)
+		StartAntiVoid(NewCharacter, NewHumanoid)
 
 		CharacterDiedConnection = NewHumanoid.Died:Connect(function()
-			if CurrentCharacter ~= NewCharacter then
-				return
-			end
-
-			if CurrentAnimation then
-				CurrentAnimation:Stop(true, true)
-			end
-
-			StopAntiFling()
+			ClearCharacter(NewCharacter)
 		end)
 
 		table.insert(CharacterConnections, NewCharacter.AncestryChanged:Connect(function(_, Parent)
-			if Parent ~= nil then
-				return
+			if Parent == nil then
+				ClearCharacter(NewCharacter)
 			end
-
-			if CurrentCharacter ~= NewCharacter then
-				return
-			end
-
-			CharacterGeneration += 1
-
-			if CurrentAnimation then
-				CurrentAnimation:Stop(true, true)
-			end
-
-			StopAntiFling()
-			DisconnectCharacterConnections()
-
-			CurrentCharacter = nil
-			CurrentHumanoid = nil
 		end))
 	end)
 end
@@ -541,21 +612,7 @@ end
 local CharacterAddedConnection = Player.CharacterAdded:Connect(BindCharacter)
 
 local CharacterRemovingConnection = Player.CharacterRemoving:Connect(function(RemovedCharacter)
-	if CurrentCharacter ~= RemovedCharacter then
-		return
-	end
-
-	CharacterGeneration += 1
-
-	if CurrentAnimation then
-		CurrentAnimation:Stop(true, true)
-	end
-
-	StopAntiFling()
-	DisconnectCharacterConnections()
-
-	CurrentCharacter = nil
-	CurrentHumanoid = nil
+	ClearCharacter(RemovedCharacter)
 end)
 
 if Player.Character then
@@ -620,6 +677,18 @@ Environment.Animator6DAntiFling = function(Enabled)
 	Config.AntiFling = Enabled == true
 end
 
+Environment.Animator6DAntiVoid = function(Enabled)
+	Config.AntiVoid = Enabled == true
+end
+
+Environment.Animator6DSetAntiVoidMargin = function(Margin)
+	Margin = tonumber(Margin)
+
+	if Margin and Margin >= 0 then
+		Config.AntiVoidMargin = Margin
+	end
+end
+
 Environment.Animator6DSetAntiFlingLimits = function(LinearVelocity, AngularVelocity)
 	LinearVelocity = tonumber(LinearVelocity)
 	AngularVelocity = tonumber(AngularVelocity)
@@ -641,6 +710,7 @@ Environment.Animator6DShutdown = function()
 	end
 
 	StopAntiFling()
+	StopAntiVoid()
 	DisconnectCharacterConnections()
 
 	Disconnect(CharacterAddedConnection)
@@ -656,6 +726,8 @@ Environment.Animator6DShutdown = function()
 	Environment.Animator6DStop = nil
 	Environment.Animator6DAntiFling = nil
 	Environment.Animator6DSetAntiFlingLimits = nil
+	Environment.Animator6DAntiVoid = nil
+	Environment.Animator6DSetAntiVoidMargin = nil
 	Environment.Animator6DShutdown = nil
 end
 
