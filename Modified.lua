@@ -471,7 +471,7 @@ function AnimPlayer.Apply(Self, Time)
 		elseif FromPose then
 			Transform = FromPose.CFrame
 		elseif ToPose then
-			Transform = ToPose.CFrame
+			Transform = Self.SavedTransforms[Motor]
 		end
 
 		if Transform and Motor.Parent then
@@ -975,17 +975,18 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 		return false, NativeError or LoadError or "Could not find a KeyframeSequence for this animation"
 	end
 
-	local Animation, AnimationError = AnimPlayer.New(Char, Keyframes)
-
-	if not Animation then
-		return false, AnimationError or "Animation contains no compatible poses"
-	end
-
 	if CurrentAnimation then
 		CurrentAnimation:Stop(true, false)
 	end
 
 	DisableDefaultAnimations(Char)
+
+	local Animation, AnimationError = AnimPlayer.New(Char, Keyframes)
+
+	if not Animation then
+		RestoreDefaultAnimations(Char)
+		return false, AnimationError or "Animation contains no compatible poses"
+	end
 
 	CurrentAnimation = Animation
 	Environment.currentAnimator6D = Animation
