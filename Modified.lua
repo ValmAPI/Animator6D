@@ -10,6 +10,7 @@ Environment.Animator6DLoadedPro = true
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 
 local Player = Players.LocalPlayer
 
@@ -58,13 +59,23 @@ local AnimationStates = setmetatable({}, {
 })
 
 local R6Map = {
-	["Head"] = "Neck",
-	["Torso"] = "RootJoint",
-	["Right Arm"] = "Right Shoulder",
-	["Left Arm"] = "Left Shoulder",
-	["Right Leg"] = "Right Hip",
-	["Left Leg"] = "Left Hip"
+	head = "neck",
+	torso = "rootjoint",
+	rightarm = "rightshoulder",
+	leftarm = "leftshoulder",
+	rightleg = "righthip",
+	leftleg = "lefthip",
+	lowertorso = "rootjoint",
+	rightupperarm = "rightshoulder",
+	leftupperarm = "leftshoulder",
+	rightupperleg = "righthip",
+	leftupperleg = "lefthip",
+	root = "rootjoint"
 }
+
+local function NormalizePoseName(Name)
+	return string.lower(tostring(Name or "")):gsub("[^%w]", "")
+end
 
 pcall(function()
 	FullModel = game:GetObjects("rbxassetid://107495486817639")[1]
@@ -149,28 +160,45 @@ local function ConvertToTable(Keyframes)
 	local Sequence = {}
 
 	for _, Frame in ipairs(Keyframes:GetKeyframes()) do
-		local Entry = {
-			Time = Frame.Time,
-			Data = {}
-		}
+		local FrameTime = tonumber(Frame.Time)
 
-		for _, Pose in ipairs(Frame:GetDescendants()) do
-			if Pose:IsA("Pose") and Pose.Weight > 0 then
-				Entry.Data[Pose.Name] = CFrame.new():Lerp(
-					Pose.CFrame,
-					math.clamp(Pose.Weight, 0, 1)
-				)
+		if FrameTime and FrameTime == FrameTime and FrameTime >= 0 and FrameTime < math.huge then
+			local Entry = {
+				Time = FrameTime,
+				Data = {}
+			}
+
+			for _, Pose in ipairs(Frame:GetDescendants()) do
+				if Pose:IsA("Pose") then
+					local Weight = tonumber(Pose.Weight) or 1
+
+					if Weight > 0 then
+						local EasingStyle = "Linear"
+						local EasingDirection = "InOut"
+
+						pcall(function()
+							EasingStyle = Pose.EasingStyle.Name
+							EasingDirection = Pose.EasingDirection.Name
+						end)
+
+						Entry.Data[Pose.Name] = {
+							CFrame = CFrame.identity:Lerp(Pose.CFrame, math.clamp(Weight, 0, 1)),
+							EasingStyle = EasingStyle,
+							EasingDirection = EasingDirection
+						}
+					end
+				end
 			end
-		end
 
-		table.insert(Sequence, Entry)
+			table.insert(Sequence, Entry)
+		end
 	end
 
 	table.sort(Sequence, function(A, B)
 		return A.Time < B.Time
 	end)
 
-	return Sequence, Keyframes.Loop
+	return Sequence, Keyframes.Loop == true
 end
 
 local function BuildMotorMap(Rig)
@@ -179,8 +207,18 @@ local function BuildMotorMap(Rig)
 
 	for _, Motor in ipairs(Rig:GetDescendants()) do
 		if Motor:IsA("Motor6D") then
-			Map[Motor.Name] = Motor
+			local MotorName = NormalizePoseName(Motor.Name)
+
+			Map[MotorName] = Motor
 			Lower[string.lower(Motor.Name)] = Motor
+
+			if Motor.Part1 then
+				local PartName = NormalizePoseName(Motor.Part1.Name)
+
+				if not Map[PartName] then
+					Map[PartName] = Motor
+				end
+			end
 		end
 	end
 
@@ -188,9 +226,10 @@ local function BuildMotorMap(Rig)
 end
 
 local function FindMotor(PoseName, Map, Lower)
-	local Match = R6Map[PoseName] or PoseName
+	local NormalizedName = NormalizePoseName(PoseName)
+	local Match = R6Map[NormalizedName] or NormalizedName
 
-	return Map[Match] or Lower[string.lower(Match)]
+	return Map[Match] or Lower[string.lower(tostring(PoseName or ""))]
 end
 
 local function DisableDefaultAnimations(Char)
@@ -257,8 +296,12 @@ AnimPlayer.__index = AnimPlayer
 function AnimPlayer.New(Rig, Keyframes)
 	local Success, Sequence, SequenceLoop = pcall(ConvertToTable, Keyframes)
 
-	if not Success or not Sequence or #Sequence == 0 then
-		return nil
+	if not Success then
+		return nil, tostring(Sequence)
+	end
+
+	if type(Sequence) ~= "table" or #Sequence == 0 then
+		return nil, "The KeyframeSequence contains no usable keyframes"
 	end
 
 	local Self = setmetatable({}, AnimPlayer)
@@ -266,8 +309,7 @@ function AnimPlayer.New(Rig, Keyframes)
 	Self.Rig = Rig
 	Self.Sequence = Sequence
 	Self.DefaultLooped = SequenceLoop == true
-	Self.Looped = true
-
+	Self.Looped = Self.DefaultLooped
 	Self.Map, Self.Lower = BuildMotorMap(Rig)
 
 	Self.StartTime = Sequence[1].Time
@@ -281,6 +323,7 @@ function AnimPlayer.New(Rig, Keyframes)
 
 	Self.SavedTransforms = {}
 	Self.PoseMotors = {}
+	local PoseStats = {}
 
 	for _, Motor in pairs(Self.Map) do
 		Self.SavedTransforms[Motor] = Motor.Transform
@@ -291,64 +334,118 @@ function AnimPlayer.New(Rig, Keyframes)
 			local Motor = FindMotor(Joint, Self.Map, Self.Lower)
 
 			if Motor then
-				Self.PoseMotors[Joint] = Motor
+				local MotorStats = PoseStats[Motor]
+
+				if not MotorStats then
+					MotorStats = {}
+					PoseStats[Motor] = MotorStats
+				end
+
+				local Stats = MotorStats[Joint]
+
+				if not Stats then
+					local JointName = NormalizePoseName(Joint)
+					local MotorName = NormalizePoseName(Motor.Name)
+					local PartName = Motor.Part1 and NormalizePoseName(Motor.Part1.Name) or ""
+					local Priority = JointName == MotorName and 3
+						or JointName == PartName and 2
+						or 1
+
+					Stats = {
+						Count = 0,
+						Priority = Priority
+					}
+
+					MotorStats[Joint] = Stats
+				end
+
+				Stats.Count += 1
 			end
 		end
 	end
 
+	for Motor, MotorStats in pairs(PoseStats) do
+		local BestJoint = nil
+		local BestPriority = -1
+		local BestCount = -1
+
+		for Joint, Stats in pairs(MotorStats) do
+			if Stats.Priority > BestPriority
+				or (Stats.Priority == BestPriority and Stats.Count > BestCount) then
+				BestJoint = Joint
+				BestPriority = Stats.Priority
+				BestCount = Stats.Count
+			end
+		end
+
+		if BestJoint then
+			Self.PoseMotors[Motor] = BestJoint
+		end
+	end
+
 	if next(Self.PoseMotors) == nil then
-		return nil
+		return nil, "No animation poses match this rig's Motor6D joints"
 	end
 
 	return Self
 end
 
+local function GetEasedAlpha(Alpha, PoseData)
+	local StyleName = PoseData and PoseData.EasingStyle or "Linear"
+	local DirectionName = PoseData and PoseData.EasingDirection or "InOut"
+
+	if StyleName == "Constant" then
+		return 0
+	end
+
+	if StyleName == "CubicV2" then
+		StyleName = "Cubic"
+	end
+
+	local Style = Enum.EasingStyle[StyleName] or Enum.EasingStyle.Linear
+	local Direction = Enum.EasingDirection[DirectionName] or Enum.EasingDirection.InOut
+	local Success, Value = pcall(function()
+		return TweenService:GetValue(Alpha, Style, Direction)
+	end)
+
+	return Success and Value or Alpha
+end
+
 function AnimPlayer.Apply(Self, Time)
-	local Previous = Self.Sequence[1]
-	local NextFrame = nil
+	for Motor, Joint in pairs(Self.PoseMotors) do
+		local FromPose = nil
+		local ToPose = nil
+		local FromTime = nil
+		local ToTime = nil
 
-	for Index = 1, #Self.Sequence do
-		local Frame = Self.Sequence[Index]
+		for _, Frame in ipairs(Self.Sequence) do
+			local PoseData = Frame.Data[Joint]
 
-		if Frame.Time <= Time then
-			Previous = Frame
-		else
-			NextFrame = Frame
-			break
-		end
-	end
-
-	local Alpha = 0
-
-	if NextFrame then
-		local Difference = NextFrame.Time - Previous.Time
-
-		if Difference > 0 then
-			Alpha = math.clamp(
-				(Time - Previous.Time) / Difference,
-				0,
-				1
-			)
-		end
-	end
-
-	for Joint, Motor in pairs(Self.PoseMotors) do
-		local From = Previous.Data[Joint]
-		local To = NextFrame and NextFrame.Data[Joint] or From
-
-		if not From then
-			From = To or CFrame.new()
+			if PoseData then
+				if Frame.Time <= Time then
+					FromPose = PoseData
+					FromTime = Frame.Time
+				elseif not ToPose then
+					ToPose = PoseData
+					ToTime = Frame.Time
+					break
+				end
+			end
 		end
 
-		if not To then
-			To = From
+		local Transform = nil
+
+		if FromPose and ToPose and ToTime > FromTime then
+			local Alpha = math.clamp((Time - FromTime) / (ToTime - FromTime), 0, 1)
+			Alpha = GetEasedAlpha(Alpha, FromPose)
+			Transform = FromPose.CFrame:Lerp(ToPose.CFrame, Alpha)
+		elseif FromPose then
+			Transform = FromPose.CFrame
+		elseif ToPose then
+			Transform = ToPose.CFrame
 		end
 
-		local OriginalTransform = Self.SavedTransforms[Motor]
-
-		if OriginalTransform and Motor.Parent then
-			local Transform = From:Lerp(To, Alpha)
-
+		if Transform and Motor.Parent then
 			pcall(function()
 				Motor.Transform = Transform
 			end)
@@ -358,17 +455,30 @@ end
 
 function AnimPlayer.Play(Self, Speed, Loop)
 	if Self.Playing then
-		return
+		return true
+	end
+
+	local PlaySpeed = tonumber(Speed) or 1
+
+	if PlaySpeed ~= PlaySpeed or PlaySpeed == math.huge or PlaySpeed == -math.huge then
+		PlaySpeed = 1
+	end
+
+	Self.Speed = PlaySpeed
+	Self.Looped = Loop == nil and Self.DefaultLooped or Loop == true
+	Self.Time = Self.Speed < 0 and Self.EndTime or Self.StartTime
+
+	Self:Apply(Self.Time)
+
+	if Self.Length <= 0 then
+		Self.Playing = false
+		return true
 	end
 
 	Self.Playing = true
-	Self.Speed = tonumber(Speed) or 1
-	Self.Looped = Loop == nil and true or Loop == true
-	Self.Time = Self.Speed < 0 and Self.EndTime or Self.StartTime
 
-	if Self.Length <= 0 or Self.Speed == 0 then
-		Self:Apply(Self.Time)
-		return
+	if Self.Speed == 0 then
+		return true
 	end
 
 	Self.Connection = RunService.PreSimulation:Connect(function(Dt)
@@ -407,6 +517,8 @@ function AnimPlayer.Play(Self, Speed, Loop)
 			Self:Stop(true, true)
 		end
 	end)
+
+	return true
 end
 
 function AnimPlayer.Stop(Self, RestoreTransforms, RestoreAnimate)
@@ -443,11 +555,19 @@ function NativeAnimationPlayer.New(Rig, Animator, AnimationObject)
 		return Animator:LoadAnimation(AnimationObject)
 	end)
 
-	if not Success or not Track then
+	if not Success then
+		local LoadError = tostring(Track)
 		pcall(function()
 			AnimationObject:Destroy()
 		end)
-		return nil
+		return nil, LoadError
+	end
+
+	if not Track then
+		pcall(function()
+			AnimationObject:Destroy()
+		end)
+		return nil, "Animator did not return an AnimationTrack"
 	end
 
 	local Self = setmetatable({}, NativeAnimationPlayer)
@@ -472,6 +592,9 @@ function NativeAnimationPlayer.New(Rig, Animator, AnimationObject)
 			AnimationObject:Destroy()
 		end)
 
+		Self.Track = nil
+		Self.AnimationObject = nil
+
 		if CurrentAnimation == Self then
 			CurrentAnimation = nil
 			Environment.currentAnimator6D = nil
@@ -484,25 +607,31 @@ end
 
 function NativeAnimationPlayer.Play(Self, Speed, Loop)
 	if not Self.Track then
-		return false
+		return false, "AnimationTrack is unavailable"
 	end
 
-	local Success = pcall(function()
+	local PlaySpeed = tonumber(Speed) or 1
+
+	if PlaySpeed ~= PlaySpeed or PlaySpeed == math.huge or PlaySpeed == -math.huge then
+		PlaySpeed = 1
+	end
+
+	local Success, PlayError = pcall(function()
 		Self.Track.Looped = Loop == nil and true or Loop == true
 		Self.Track.Priority = Enum.AnimationPriority.Action4
-		Self.Track:Play(0, 1, tonumber(Speed) or 1)
+		Self.Track:Play(0, 1, PlaySpeed)
 	end)
 
 	if not Success then
-		Self:Stop()
-		return false
+		Self:Stop(false, false)
+		return false, tostring(PlayError)
 	end
 
 	Self.Playing = true
 	return true
 end
 
-function NativeAnimationPlayer.Stop(Self)
+function NativeAnimationPlayer.Stop(Self, RestoreTransforms, RestoreAnimate)
 	Self.Playing = false
 
 	Disconnect(Self.StoppedConnection)
@@ -531,6 +660,10 @@ function NativeAnimationPlayer.Stop(Self)
 	if CurrentAnimation == Self then
 		CurrentAnimation = nil
 		Environment.currentAnimator6D = nil
+	end
+
+	if RestoreAnimate ~= false then
+		RestoreDefaultAnimations(Self.Rig)
 	end
 end
 
@@ -752,20 +885,27 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 	local Char = CurrentCharacter
 
 	if not Char or Char ~= Player.Character then
-		return
+		return false, "Character is not ready"
 	end
 
 	local CharHumanoid = Char:FindFirstChildOfClass("Humanoid")
 
 	if not CharHumanoid or CharHumanoid.Health <= 0 then
-		return
+		return false, "Character Humanoid is unavailable"
 	end
 
 	local NativeAnimator = CharHumanoid:FindFirstChildOfClass("Animator")
 	local NativeAnimation
+	local NativeError = nil
 
 	if NativeAnimator and NativeAnimator.Parent == CharHumanoid then
-		NativeAnimation = CreateNativeAnimation(Char, NativeAnimator, IdOrInstance)
+		local AnimationId = GetNativeAnimationId(IdOrInstance)
+
+		if AnimationId then
+			local AnimationObject = Instance.new("Animation")
+			AnimationObject.AnimationId = "rbxassetid://" .. AnimationId
+			NativeAnimation, NativeError = NativeAnimationPlayer.New(Char, NativeAnimator, AnimationObject)
+		end
 	end
 
 	if NativeAnimation then
@@ -778,19 +918,19 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 		CurrentAnimation = NativeAnimation
 		Environment.currentAnimator6D = NativeAnimation
 
-		if NativeAnimation:Play(Speed or 1, Looped) then
-			return
+		local Started, StartError = NativeAnimation:Play(Speed or 1, Looped)
+
+		if Started then
+			return true, NativeAnimation
 		end
 
-		if CurrentAnimation == NativeAnimation then
-			CurrentAnimation = nil
-			Environment.currentAnimator6D = nil
-		end
-
+		NativeAnimation:Stop(false, false)
 		RestoreDefaultAnimations(Char)
+		NativeError = StartError
 	end
 
-	local Keyframes
+	local Keyframes = nil
+	local LoadError = nil
 
 	if typeof(IdOrInstance) == "Instance" then
 		Keyframes = ResolveKeyframeSequence(IdOrInstance)
@@ -803,7 +943,13 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 	end
 
 	if not Keyframes then
-		return
+		return false, NativeError or LoadError or "Could not find a KeyframeSequence for this animation"
+	end
+
+	local Animation, AnimationError = AnimPlayer.New(Char, Keyframes)
+
+	if not Animation then
+		return false, AnimationError or "Animation contains no compatible poses"
 	end
 
 	if CurrentAnimation then
@@ -812,17 +958,17 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 
 	DisableDefaultAnimations(Char)
 
-	local Animation = AnimPlayer.New(Char, Keyframes)
-
-	if not Animation then
-		RestoreDefaultAnimations(Char)
-		return
-	end
-
 	CurrentAnimation = Animation
 	Environment.currentAnimator6D = Animation
 
-	Animation:Play(Speed or 1, Looped)
+	local Started, StartError = Animation:Play(Speed or 1, Looped)
+
+	if not Started then
+		Animation:Stop(true, true)
+		return false, StartError or "Animation playback could not start"
+	end
+
+	return true, Animation
 end
 Environment.Animator6DStop = function()
 	if CurrentAnimation then
