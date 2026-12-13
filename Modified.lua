@@ -1,4 +1,7 @@
--- yoo wsp
+-- Modified animator6d by goblox
+-- Animator6D But Better
+
+-- And yes i remove the allah hotbar goblox ur fucking disrespectful
 
 local Environment = getgenv()
 
