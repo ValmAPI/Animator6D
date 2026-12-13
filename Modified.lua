@@ -2,6 +2,7 @@
 -- Animator6D But Better
 
 -- And yes i remove the allah hotbar goblox ur fucking disrespectful
+-- yes, i'll improve the r15 to r6 version.
 
 local Environment = getgenv()
 
