@@ -1,9 +1,3 @@
--- Modified animator6d by goblox
--- Animator6D But Better
-
--- And yes i remove the allah hotbar goblox ur fucking disrespectful
--- yes, i'll improve the r15 to r6 version.
-
 local Environment = getgenv()
 
 if Environment.Animator6DShutdown then
@@ -57,6 +51,9 @@ local LastSafeCharacter = nil
 local CharacterDiedConnection = nil
 local CharacterConnections = {}
 local CharacterGeneration = 0
+local CharacterSetupThread = nil
+local LoadedAssets = {}
+local IsShutdown = false
 
 local AnimationStates = setmetatable({}, {
 	__mode = "k"
@@ -112,6 +109,33 @@ end
 pcall(function()
 	FullModel = game:GetObjects("rbxassetid://107495486817639")[1]
 end)
+
+local function StopCharacterSetup()
+	if CharacterSetupThread then
+		pcall(task.cancel, CharacterSetupThread)
+		CharacterSetupThread = nil
+	end
+end
+
+local function DestroyLoadedAssets()
+	table.clear(LocalAssetCache)
+
+	for _, Asset in ipairs(LoadedAssets) do
+		pcall(function()
+			Asset:Destroy()
+		end)
+	end
+
+	table.clear(LoadedAssets)
+
+	if FullModel then
+		pcall(function()
+			FullModel:Destroy()
+		end)
+
+		FullModel = nil
+	end
+end
 
 local function Disconnect(Connection)
 	if Connection then
@@ -182,6 +206,7 @@ local function LoadLocalAsset(Id)
 	end)
 
 	if Success and Object then
+		table.insert(LoadedAssets, Object)
 		LocalAssetCache[Id] = Object
 		return Object
 	end
@@ -468,6 +493,10 @@ local function GetEasedAlpha(Alpha, PoseData)
 end
 
 function AnimPlayer.Apply(Self, Time)
+	if Self.Destroyed then
+		return
+	end
+
 	for Motor, Joint in pairs(Self.PoseMotors) do
 		local FromPose = nil
 		local ToPose = nil
@@ -510,6 +539,10 @@ function AnimPlayer.Apply(Self, Time)
 end
 
 function AnimPlayer.Play(Self, Speed, Loop)
+	if Self.Destroyed then
+		return false, "Animation has been destroyed"
+	end
+
 	if Self.Playing then
 		return true
 	end
@@ -578,6 +611,10 @@ function AnimPlayer.Play(Self, Speed, Loop)
 end
 
 function AnimPlayer.Stop(Self, RestoreTransforms, RestoreAnimate)
+	if Self.Destroyed then
+		return
+	end
+
 	Self.Playing = false
 
 	Disconnect(Self.Connection)
@@ -603,6 +640,23 @@ function AnimPlayer.Stop(Self, RestoreTransforms, RestoreAnimate)
 	end
 end
 
+function AnimPlayer.Destroy(Self)
+	if Self.Destroyed then
+		return
+	end
+
+	Self:Stop(true, true)
+	Self.Destroyed = true
+
+	table.clear(Self.Sequence)
+	table.clear(Self.Map)
+	table.clear(Self.Lower)
+	table.clear(Self.SavedTransforms)
+	table.clear(Self.PoseMotors)
+
+	Self.Rig = nil
+	Self.Connection = nil
+end
 
 local function StopAntiFling()
 	Disconnect(AntiFlingConnection)
@@ -713,10 +767,11 @@ local function ClearCharacter(Char)
 		return
 	end
 
+	StopCharacterSetup()
 	CharacterGeneration += 1
 
 	if CurrentAnimation then
-		CurrentAnimation:Stop(true, true)
+		CurrentAnimation:Destroy()
 	end
 
 	RestoreDefaultAnimations(Char)
@@ -729,6 +784,12 @@ local function ClearCharacter(Char)
 end
 
 local function BindCharacter(NewCharacter)
+	if IsShutdown or not NewCharacter then
+		return
+	end
+
+	StopCharacterSetup()
+
 	if CurrentCharacter and CurrentCharacter ~= NewCharacter then
 		ClearCharacter(CurrentCharacter)
 	end
@@ -738,23 +799,33 @@ local function BindCharacter(NewCharacter)
 	local Generation = CharacterGeneration
 
 	if CurrentAnimation then
-		CurrentAnimation:Stop(true, true)
+		CurrentAnimation:Destroy()
 	end
 
 	StopAntiFling()
+	StopAntiVoid()
 	DisconnectCharacterConnections()
 
 	CurrentCharacter = NewCharacter
 	CurrentHumanoid = nil
 
-	task.spawn(function()
+	CharacterSetupThread = task.defer(function()
+		local SetupThread = coroutine.running()
 		local NewHumanoid = NewCharacter:WaitForChild("Humanoid", 10)
 
-		if not NewHumanoid then
+		if not NewHumanoid or IsShutdown then
+			if CharacterSetupThread == SetupThread then
+				CharacterSetupThread = nil
+			end
+
 			return
 		end
 
 		if Generation ~= CharacterGeneration or CurrentCharacter ~= NewCharacter then
+			if CharacterSetupThread == SetupThread then
+				CharacterSetupThread = nil
+			end
+
 			return
 		end
 
@@ -772,6 +843,10 @@ local function BindCharacter(NewCharacter)
 				ClearCharacter(NewCharacter)
 			end
 		end))
+
+		if CharacterSetupThread == SetupThread then
+			CharacterSetupThread = nil
+		end
 	end)
 end
 
@@ -822,7 +897,7 @@ Environment.Animator6D = function(IdOrInstance, Speed, Looped)
 	end
 
 	if CurrentAnimation then
-		CurrentAnimation:Stop(true, false)
+		CurrentAnimation:Destroy()
 	end
 
 	DisableDefaultAnimations(Char)
@@ -882,10 +957,16 @@ Environment.Animator6DSetAntiFlingLimits = function(LinearVelocity, AngularVeloc
 end
 
 Environment.Animator6DShutdown = function()
+	IsShutdown = true
+	StopCharacterSetup()
 	CharacterGeneration += 1
 
 	if CurrentAnimation then
-		CurrentAnimation:Stop(true, true)
+		CurrentAnimation:Destroy()
+	end
+
+	if CurrentCharacter then
+		RestoreDefaultAnimations(CurrentCharacter)
 	end
 
 	StopAntiFling()
@@ -894,6 +975,9 @@ Environment.Animator6DShutdown = function()
 
 	Disconnect(CharacterAddedConnection)
 	Disconnect(CharacterRemovingConnection)
+
+	DestroyLoadedAssets()
+	table.clear(AnimationStates)
 
 	CurrentCharacter = nil
 	CurrentHumanoid = nil
